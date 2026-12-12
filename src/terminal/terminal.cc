@@ -59,7 +59,7 @@ void Emulator::print( const Parser::Print* act )
 {
   assert( act->char_present );
 
-  const wchar_t ch = act->ch;
+  const char32_t ch = act->ch;
 
   /*
    * Check for printing ISO 8859-1 first, it's a cheap way to detect

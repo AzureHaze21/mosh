@@ -134,6 +134,31 @@ static void chdir_homedir( void );
 static bool motd_hushed( void );
 static void warn_unattached( const std::string& ignore_entry );
 
+#ifdef _WIN32
+/* Quote one argument for CreateProcess's command line (CommandLineToArgvW rules). */
+static std::string win32_quote_arg( const std::string& arg )
+{
+  if ( !arg.empty() && arg.find_first_of( " \t\"" ) == std::string::npos ) {
+    return arg;
+  }
+  std::string out = "\"";
+  size_t backslashes = 0;
+  for ( char c : arg ) {
+    if ( c == '\\' ) {
+      backslashes++;
+      continue;
+    }
+    /* Backslashes are literal unless they precede a quote. */
+    out.append( c == '"' ? backslashes * 2 + 1 : backslashes, '\\' );
+    backslashes = 0;
+    out += c;
+  }
+  out.append( backslashes * 2, '\\' );
+  out += '"';
+  return out;
+}
+#endif
+
 /* Simple spinloop */
 static void spin( void )
 {
@@ -295,7 +320,11 @@ int main( int argc, char* argv[] )
   std::string shell_name;
   if ( !command_argv ) {
     /* get shell name */
+#ifdef _WIN32
+    const char* shell = NULL; /* $SHELL may be a Cygwin/MSYS path; use %COMSPEC% via getpwuid() */
+#else
     const char* shell = getenv( "SHELL" );
+#endif
     if ( shell == NULL ) {
       struct passwd* pw = getpwuid( getuid() );
       if ( pw == NULL ) {
@@ -419,6 +448,11 @@ static int run_server( const char* desired_ip,
     }
   }
   /* get initial window size */
+#ifdef _WIN32
+  /* No fork(): re-run detached now, before binding the UDP port. */
+  win32_daemonize();
+#endif
+
   struct winsize window_size;
   if ( ioctl( STDIN_FILENO, TIOCGWINSZ, &window_size ) < 0 || window_size.ws_col == 0 || window_size.ws_row == 0 ) {
     /* Fill in sensible defaults. */
@@ -439,6 +473,25 @@ static int run_server( const char* desired_ip,
   network->set_verbose( verbose );
   Select::set_verbose( verbose );
 
+#ifdef _WIN32
+  /* Start the shell before announcing ourselves, so that a bad command is
+     reported over ssh instead of leaving the client waiting for nothing. */
+  setenv( "TERM", ( colors == 256 ) ? "xterm-256color" : "xterm", true );
+  unsetenv( "STY" );
+  chdir_homedir();
+  (void)with_motd;
+
+  std::string cmdline = win32_quote_arg( command_path );
+  for ( int i = 1; command_argv[i]; i++ ) {
+    cmdline += ' ';
+    cmdline += win32_quote_arg( command_argv[i] );
+  }
+  int master = win32_pty_spawn( cmdline.c_str(), window_size.ws_col, window_size.ws_row );
+  if ( master < 0 ) {
+    exit( 1 );
+  }
+#endif
+
   /*
    * If mosh-server is run on a pty, then typeahead may echo and break mosh.pl's
    * detection of the MOSH CONNECT message.  Print it on a new line to bodge
@@ -450,6 +503,28 @@ static int run_server( const char* desired_ip,
   printf( "MOSH CONNECT %s %s\n", network->port().c_str(), network->get_key().c_str() );
 
   /* don't let signals kill us */
+#ifdef _WIN32
+  fputs( "\nmosh-server (" PACKAGE_STRING ") [build " BUILD_VERSION "]\n"
+         "Copyright 2012 Keith Winstein <mosh-devel@mit.edu>\n"
+         "License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>.\n"
+         "This is free software: you are free to change and redistribute it.\n"
+         "There is NO WARRANTY, to the extent permitted by law.\n\n",
+         stderr );
+  fprintf( stderr, "[mosh-server detached, pid = %d]\n", static_cast<int>( getpid() ) );
+  fflush( NULL ); /* stdout is a pipe to the relaying parent: MOSH CONNECT must not sit in a buffer */
+  if ( verbose == 0 ) {
+    win32_daemon_ready(); /* releases ssh */
+  }
+
+  try {
+    serve( master, -1, terminal, *network, network_timeout, network_signaled_timeout );
+  } catch ( const Network::NetworkException& e ) {
+    fprintf( stderr, "Network exception: %s\n", e.what() );
+  } catch ( const Crypto::CryptoException& e ) {
+    fprintf( stderr, "Crypto exception: %s\n", e.what() );
+  }
+  closesocket( master );
+#else
   struct sigaction sa;
   sa.sa_handler = SIG_IGN;
   sa.sa_flags = 0;
@@ -670,6 +745,8 @@ static int run_server( const char* desired_ip,
     }
   }
 
+#endif
+
   fputs( "\n[mosh-server is exiting.]\n", stdout );
 
   return 0;
@@ -849,7 +926,7 @@ static void serve( int host_fd,
 #endif
 
           /* Tell child to start login session. */
-          if ( !child_released ) {
+          if ( !child_released && pipe_fd >= 0 ) {
             if ( close( pipe_fd ) < 0 ) {
               err( 1, "child release" );
             }
@@ -864,7 +941,11 @@ static void serve( int host_fd,
         char buf[buf_size];
 
         /* fill buffer if possible */
+#ifdef _WIN32
+        ssize_t bytes_read = win32_read( host_fd, buf, buf_size );
+#else
         ssize_t bytes_read = read( host_fd, buf, buf_size );
+#endif
 
         /* If the pty slave is closed, reading from the master can fail with
            EIO (see #264).  So we treat errors on read() like EOF. */
@@ -992,7 +1073,11 @@ static bool print_motd( const char* filename )
 
 static void chdir_homedir( void )
 {
+#ifdef _WIN32
+  const char* home = getenv( "USERPROFILE" );
+#else
   const char* home = getenv( "HOME" );
+#endif
   if ( home == NULL ) {
     struct passwd* pw = getpwuid( getuid() );
     if ( pw == NULL ) {
@@ -1014,8 +1099,12 @@ static void chdir_homedir( void )
 static bool motd_hushed( void )
 {
   /* must be in home directory already */
+#ifdef _WIN32
+  return true; /* no motd on Windows */
+#else
   struct stat buf;
   return 0 == lstat( ".hushlogin", &buf );
+#endif
 }
 
 #ifdef HAVE_UTMPX_H

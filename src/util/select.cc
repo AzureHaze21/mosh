@@ -34,7 +34,19 @@
 
 fd_set Select::dummy_fd_set;
 
+#ifndef _WIN32
 sigset_t Select::dummy_sigset;
+#else
+void Select::post_signal( int signum )
+{
+  fatal_assert( signum >= 0 );
+  fatal_assert( signum <= MAX_SIGNAL_NUMBER );
+
+  Select& sel = get_instance();
+  InterlockedExchange( &sel.pending_signal[signum], 1 );
+  send( sel.wake_wr, "s", 1, 0 );
+}
+#endif
 
 unsigned int Select::verbose = 0;
 

@@ -42,7 +42,24 @@ int swrite( int fd, const char* str, ssize_t len )
   ssize_t total_bytes_written = 0;
   ssize_t bytes_to_write = ( len >= 0 ) ? len : (ssize_t)strlen( str );
   while ( total_bytes_written < bytes_to_write ) {
+#ifdef _WIN32
+    /* stdio goes to the console; every other mosh fd is a socket here. */
+    ssize_t bytes_written;
+    if ( fd >= 0 && fd <= 2 ) {
+      DWORD w = 0;
+      bytes_written = WriteFile( GetStdHandle( fd == 2 ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE ),
+                                 str + total_bytes_written,
+                                 (DWORD)( bytes_to_write - total_bytes_written ),
+                                 &w,
+                                 NULL )
+                        ? (ssize_t)w
+                        : -1;
+    } else {
+      bytes_written = send( (SOCKET)fd, str + total_bytes_written, (int)( bytes_to_write - total_bytes_written ), 0 );
+    }
+#else
     ssize_t bytes_written = write( fd, str + total_bytes_written, bytes_to_write - total_bytes_written );
+#endif
     if ( bytes_written <= 0 ) {
       perror( "write" );
       return -1;

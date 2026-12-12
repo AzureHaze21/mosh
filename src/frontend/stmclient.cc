@@ -193,7 +193,11 @@ void STMClient::init( void )
     tmp = std::string( escape_key_name_buf );
     std::wstring escape_key_name = std::wstring( tmp.begin(), tmp.end() );
     escape_key_help
+#ifdef _WIN32
+      = L"Commands: \".\" quits, " + escape_pass_name + L" gives literal " + escape_key_name;
+#else
       = L"Commands: Ctrl-Z suspends, \".\" quits, " + escape_pass_name + L" gives literal " + escape_key_name;
+#endif
     overlays.get_notification_engine().set_escape_key_string( tmp );
   }
   wchar_t tmp[128];
@@ -313,7 +317,11 @@ bool STMClient::process_user_input( int fd )
   char buf[buf_size];
 
   /* fill buffer if possible */
+#ifdef _WIN32
+  ssize_t bytes_read = win32_read( fd, buf, buf_size );
+#else
   ssize_t bytes_read = read( fd, buf, buf_size );
+#endif
   if ( bytes_read == 0 ) { /* EOF */
     return false;
   } else if ( bytes_read < 0 ) {
@@ -350,6 +358,7 @@ bool STMClient::process_user_input( int fd )
           return true;
         }
         return false;
+#ifndef _WIN32 /* no job control on Windows */
       } else if ( the_byte == 0x1a ) { /* Suspend sequence is escape_key Ctrl-Z */
         /* Restore terminal and terminal-driver state */
         swrite( STDOUT_FILENO, display.close().c_str() );
@@ -367,6 +376,7 @@ bool STMClient::process_user_input( int fd )
         kill( 0, SIGSTOP );
 
         resume();
+#endif
       } else if ( ( the_byte == escape_pass_key ) || ( the_byte == escape_pass_key2 ) ) {
         /* Emulation sequence to type escape_key is escape_key +
            escape_pass_key (that is escape key without Ctrl) */
@@ -447,6 +457,17 @@ bool STMClient::main( void )
   /* prepare to poll for events */
   Select& sel = Select::get_instance();
 
+#ifdef _WIN32
+  /* Console input arrives through a socket fed by a reader thread. */
+  const int user_fd = win32_console_input_fd();
+  if ( user_fd < 0 ) {
+    fputs( "Could not read console input.\n", stderr );
+    return false;
+  }
+#else
+  const int user_fd = STDIN_FILENO;
+#endif
+
   while ( 1 ) {
     try {
       output_new_frame();
@@ -465,7 +486,7 @@ bool STMClient::main( void )
       for ( std::vector<int>::const_iterator it = fd_list.begin(); it != fd_list.end(); it++ ) {
         sel.add_fd( *it );
       }
-      sel.add_fd( STDIN_FILENO );
+      sel.add_fd( user_fd );
 
       int active_fds = sel.select( wait_time );
       if ( active_fds < 0 ) {
@@ -487,8 +508,7 @@ bool STMClient::main( void )
         process_network_input();
       }
 
-      if ( sel.read( STDIN_FILENO )
-           && !process_user_input( STDIN_FILENO ) ) { /* input from the user needs to be fed to the network */
+      if ( sel.read( user_fd ) && !process_user_input( user_fd ) ) { /* input from the user needs to be fed to the network */
         if ( !network->has_remote_addr() ) {
           break;
         } else if ( !network->shutdown_in_progress() ) {

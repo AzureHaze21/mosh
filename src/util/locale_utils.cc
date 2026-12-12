@@ -70,8 +70,13 @@ const char* locale_charset( void )
 {
   static const char ASCII_name[] = "US-ASCII";
 
+#ifdef _WIN32
+  /* mosh always speaks UTF-8 on Windows (console code page set to CP_UTF8). */
+  const char* ret = "UTF-8";
+#else
   /* Produce more pleasant name of US-ASCII */
   const char* ret = nl_langinfo( CODESET );
+#endif
 
   if ( strcmp( ret, "ANSI_X3.4-1968" ) == 0 ) {
     ret = ASCII_name;
@@ -92,7 +97,11 @@ bool is_utf8_locale( void )
 void set_native_locale( void )
 {
   /* Adopt native locale */
+#ifdef _WIN32
+  if ( NULL == setlocale( LC_ALL, ".UTF-8" ) ) {
+#else
   if ( NULL == setlocale( LC_ALL, "" ) ) {
+#endif
     int saved_errno = errno;
     if ( saved_errno == ENOENT ) {
       LocaleVar ctype( get_ctype() );

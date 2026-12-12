@@ -43,6 +43,15 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+/* Windows wchar_t is 16 bits; UCRT's c32rtomb() always encodes UTF-8. */
+#include <cuchar>
+#define MOSH_C32RTOMB c32rtomb
+#else
+#include <cwchar>
+#define MOSH_C32RTOMB wcrtomb
+#endif
+
 /* Terminal framebuffer */
 
 namespace Terminal {
@@ -174,12 +183,12 @@ public:
   bool compare( const Cell& other ) const;
 
   // Is this a printing ISO 8859-1 character?
-  static bool isprint_iso8859_1( const wchar_t c )
+  static bool isprint_iso8859_1( const char32_t c )
   {
     return ( c <= 0xff && c >= 0xa0 ) || ( c <= 0x7e && c >= 0x20 );
   }
 
-  static void append_to_str( std::string& dest, const wchar_t c )
+  static void append_to_str( std::string& dest, const char32_t c )
   {
     /* ASCII?  Cheat. */
     if ( static_cast<uint32_t>( c ) <= 0x7f ) {
@@ -188,13 +197,13 @@ public:
     }
     static mbstate_t ps = mbstate_t();
     char tmp[MB_LEN_MAX];
-    size_t ignore = wcrtomb( NULL, 0, &ps );
+    size_t ignore = MOSH_C32RTOMB( NULL, 0, &ps );
     (void)ignore;
-    size_t len = wcrtomb( tmp, c, &ps );
+    size_t len = MOSH_C32RTOMB( tmp, c, &ps );
     dest.append( tmp, len );
   }
 
-  void append( const wchar_t c )
+  void append( const char32_t c )
   {
     /* ASCII?  Cheat. */
     if ( static_cast<uint32_t>( c ) <= 0x7f ) {
@@ -203,9 +212,9 @@ public:
     }
     static mbstate_t ps = mbstate_t();
     char tmp[MB_LEN_MAX];
-    size_t ignore = wcrtomb( NULL, 0, &ps );
+    size_t ignore = MOSH_C32RTOMB( NULL, 0, &ps );
     (void)ignore;
-    size_t len = wcrtomb( tmp, c, &ps );
+    size_t len = MOSH_C32RTOMB( tmp, c, &ps );
     contents.insert( contents.end(), tmp, tmp + len );
   }
 
@@ -408,7 +417,7 @@ class Framebuffer
   // are equal, then the rows are obviously identical.
   // * If no row is shared, the frame has not been modified.
 public:
-  typedef std::vector<wchar_t> title_type;
+  typedef std::vector<char32_t> title_type;
   typedef std::shared_ptr<Row> row_pointer;
   typedef std::vector<row_pointer> rows_type; /* can be either std::vector or std::deque */
 

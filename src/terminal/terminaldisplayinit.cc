@@ -117,6 +117,9 @@ Display::Display( bool use_environment )
       = { "xterm", "rxvt", "kterm", "Eterm", "alacritty", "screen", "tmux" };
 
     has_title = false;
+#ifdef _WIN32
+    has_title = true; /* TERM is normally unset; Windows Terminal and conhost both set titles */
+#endif
     const char* term_type = getenv( "TERM" );
     if ( term_type ) {
       for ( size_t i = 0; i < sizeof( title_term_types ) / sizeof( const char* ); i++ ) {

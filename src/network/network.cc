@@ -53,6 +53,14 @@
 
 #include "src/util/timestamp.h"
 
+#ifdef _WIN32
+/* Sockets are put in non-blocking mode at creation instead. */
+#define MSG_DONTWAIT 0
+#define sock_errno() win32_sock_errno()
+#else
+#define sock_errno() errno
+#endif
+
 #ifndef MSG_DONTWAIT
 #define MSG_DONTWAIT MSG_NONBLOCK
 #endif
@@ -147,11 +155,24 @@ void Connection::prune_sockets( void )
   }
 }
 
+#ifdef _WIN32
+Connection::Socket::Socket( int family ) : _fd( ( win32_init_sockets(), (int)socket( family, SOCK_DGRAM, 0 ) ) )
+#else
 Connection::Socket::Socket( int family ) : _fd( socket( family, SOCK_DGRAM, 0 ) )
+#endif
 {
   if ( _fd < 0 ) {
-    throw NetworkException( "socket", errno );
+    throw NetworkException( "socket", sock_errno() );
   }
+
+#ifdef _WIN32
+  u_long nonblocking = 1;
+  ioctlsocket( _fd, FIONBIO, &nonblocking );
+  /* Don't fail recvfrom() with WSAECONNRESET after an ICMP port unreachable. */
+  BOOL report_reset = FALSE;
+  DWORD unused;
+  WSAIoctl( _fd, _WSAIOW( IOC_VENDOR, 12 ), &report_reset, sizeof report_reset, NULL, 0, &unused, NULL, NULL );
+#endif
 
   /* Disable path MTU discovery */
 #ifdef HAVE_IP_MTU_DISCOVER
@@ -163,7 +184,7 @@ Connection::Socket::Socket( int family ) : _fd( socket( family, SOCK_DGRAM, 0 ) 
 
   //  int dscp = 0x92; /* OS X does not have IPTOS_DSCP_AF42 constant */
   int dscp = 0x02; /* ECN-capable transport only */
-  if ( setsockopt( _fd, IPPROTO_IP, IP_TOS, &dscp, sizeof dscp ) < 0 ) {
+  if ( setsockopt( _fd, IPPROTO_IP, IP_TOS, (const char*)&dscp, sizeof dscp ) < 0 ) {
     //    perror( "setsockopt( IP_TOS )" );
   }
 
@@ -311,7 +332,7 @@ bool Connection::try_bind( const char* addr, int port_low, int port_high )
     if ( local_addr.sa.sa_family == AF_INET6
          && memcmp( &local_addr.sin6.sin6_addr, &in6addr_any, sizeof( in6addr_any ) ) == 0 ) {
       const int off = 0;
-      if ( setsockopt( sock(), IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof( off ) ) ) {
+      if ( setsockopt( sock(), IPPROTO_IPV6, IPV6_V6ONLY, (const char*)&off, sizeof( off ) ) ) {
         perror( "setsockopt( IPV6_V6ONLY, off )" );
       }
     }
@@ -321,7 +342,7 @@ bool Connection::try_bind( const char* addr, int port_low, int port_high )
       return true;
     } // else fallthrough to below code, on last iteration.
   }
-  int saved_errno = errno;
+  int saved_errno = sock_errno();
   socks.pop_back();
   char host[NI_MAXHOST], serv[NI_MAXSERV];
   int errcode = getnameinfo( &local_addr.sa,
@@ -377,6 +398,7 @@ void Connection::send( const std::string& s )
   ssize_t bytes_sent = sendto( sock(), p.data(), p.size(), MSG_DONTWAIT, &remote_addr.sa, remote_addr_len );
 
   if ( bytes_sent != static_cast<ssize_t>( p.size() ) ) {
+    errno = sock_errno();
     /* Make sendto() failure available to the frontend. */
     send_error = "sendto: ";
     send_error += strerror( errno );
@@ -423,6 +445,23 @@ std::string Connection::recv( void )
 
 std::string Connection::recv_one( int sock_to_recv )
 {
+#ifdef _WIN32
+  /* No recvmsg() here: take the source address and payload, without ECN. */
+  Addr packet_remote_addr;
+  char msg_payload[Session::RECEIVE_MTU];
+  struct
+  {
+    socklen_t msg_namelen;
+  } header;
+  header.msg_namelen = sizeof packet_remote_addr;
+  ssize_t received_len = recvfrom(
+    sock_to_recv, msg_payload, sizeof msg_payload, 0, &packet_remote_addr.sa, &header.msg_namelen );
+  if ( received_len < 0 ) {
+    int e = WSAGetLastError();
+    throw NetworkException( e == WSAEMSGSIZE ? "Received oversize datagram" : "recvfrom", sock_errno() );
+  }
+  bool congestion_experienced = false;
+#else
   /* receive source address, ECN, and payload in msghdr structure */
   Addr packet_remote_addr;
   struct msghdr header;
@@ -474,6 +513,7 @@ std::string Connection::recv_one( int sock_to_recv )
 
     congestion_experienced = ( *ecn_octet_p & 0x03 ) == 0x03;
   }
+#endif
 
   Packet p( session.decrypt( msg_payload, received_len ) );
 
@@ -550,7 +590,7 @@ std::string Connection::port( void ) const
   socklen_t addrlen = sizeof( local_addr );
 
   if ( getsockname( sock(), &local_addr.sa, &addrlen ) < 0 ) {
-    throw NetworkException( "getsockname", errno );
+    throw NetworkException( "getsockname", sock_errno() );
   }
 
   char serv[NI_MAXSERV];
@@ -600,6 +640,41 @@ uint64_t Connection::timeout( void ) const
   return RTO;
 }
 
+#ifdef _WIN32
+static int win32_dup_socket( int fd )
+{
+  WSAPROTOCOL_INFOW info;
+  if ( WSADuplicateSocketW( fd, GetCurrentProcessId(), &info ) != 0 ) {
+    return -1;
+  }
+  SOCKET s = WSASocketW( FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &info, 0, 0 );
+  return s == INVALID_SOCKET ? -1 : (int)s;
+}
+
+Connection::Socket::~Socket()
+{
+  fatal_assert( closesocket( _fd ) == 0 );
+}
+
+Connection::Socket::Socket( const Socket& other ) : _fd( win32_dup_socket( other._fd ) )
+{
+  if ( _fd < 0 ) {
+    throw NetworkException( "socket", sock_errno() );
+  }
+}
+
+Connection::Socket& Connection::Socket::operator=( const Socket& other )
+{
+  int fd = win32_dup_socket( other._fd );
+  if ( fd < 0 ) {
+    throw NetworkException( "socket", sock_errno() );
+  }
+  closesocket( _fd );
+  _fd = fd;
+
+  return *this;
+}
+#else
 Connection::Socket::~Socket()
 {
   fatal_assert( close( _fd ) == 0 );
@@ -620,6 +695,7 @@ Connection::Socket& Connection::Socket::operator=( const Socket& other )
 
   return *this;
 }
+#endif
 
 bool Connection::parse_portrange( const char* desired_port, int& desired_port_low, int& desired_port_high )
 {

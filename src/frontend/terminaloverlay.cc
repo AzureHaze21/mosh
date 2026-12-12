@@ -656,7 +656,7 @@ void PredictionEngine::new_user_byte( char the_byte, const Framebuffer& fb )
 
       assert( act.char_present );
 
-      wchar_t ch = act.ch;
+      char32_t ch = act.ch;
       /* XXX handle wide characters */
 
       if ( ch == 0x7f ) { /* backspace */

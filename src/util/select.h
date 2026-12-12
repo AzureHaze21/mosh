@@ -62,13 +62,25 @@ private:
   Select()
     : max_fd( -1 ),
       /* These initializations are not used; they are just here to appease -Weffc++. */
-      all_fds( dummy_fd_set ), read_fds( dummy_fd_set ), empty_sigset( dummy_sigset ), consecutive_polls( 0 )
+      all_fds( dummy_fd_set ), read_fds( dummy_fd_set ),
+#ifndef _WIN32
+      empty_sigset( dummy_sigset ),
+#endif
+      consecutive_polls( 0 )
   {
     FD_ZERO( &all_fds );
     FD_ZERO( &read_fds );
 
     clear_got_signal();
+#ifdef _WIN32
+    /* Other threads (console input, ctrl handler) wake select() through this pair. */
+    SOCKET sv[2];
+    fatal_assert( 0 == win32_socketpair( sv ) );
+    wake_rd = sv[0];
+    wake_wr = sv[1];
+#else
     fatal_assert( 0 == sigemptyset( &empty_sigset ) );
+#endif
   }
 
   void clear_got_signal( void )
@@ -94,6 +106,17 @@ public:
 
   void clear_fds( void ) { FD_ZERO( &all_fds ); }
 
+#ifdef _WIN32
+  /* No POSIX signals: console events are posted by other threads instead. */
+  static void add_signal( int signum )
+  {
+    fatal_assert( signum >= 0 );
+    fatal_assert( signum <= MAX_SIGNAL_NUMBER );
+  }
+
+  /* Thread-safe: record signum and wake select(). */
+  static void post_signal( int signum );
+#else
   static void add_signal( int signum )
   {
     fatal_assert( signum >= 0 );
@@ -113,12 +136,16 @@ public:
     fatal_assert( 0 == sigfillset( &sa.sa_mask ) );
     fatal_assert( 0 == sigaction( signum, &sa, NULL ) );
   }
+#endif
 
   /* timeout unit: milliseconds; negative timeout means wait forever */
   int select( int timeout )
   {
     memcpy( &read_fds, &all_fds, sizeof( read_fds ) );
     clear_got_signal();
+#ifdef _WIN32
+    take_pending_signals();
+#endif
 
     /* Rate-limit and warn about polls. */
     if ( verbose > 1 && timeout == 0 ) {
@@ -136,7 +163,29 @@ public:
       consecutive_polls = 0;
     }
 
-#ifdef HAVE_PSELECT
+#if defined( _WIN32 )
+    struct timeval tv;
+    struct timeval* tvp = NULL;
+
+    if ( timeout >= 0 ) {
+      tv.tv_sec = timeout / 1000;
+      tv.tv_usec = 1000 * ( long( timeout ) % 1000 );
+      tvp = &tv;
+    }
+
+    FD_SET( wake_rd, &read_fds );
+    int ret = ::select( 0, &read_fds, NULL, NULL, tvp );
+    if ( ret == SOCKET_ERROR ) {
+      errno = win32_sock_errno();
+      ret = -1;
+    } else if ( FD_ISSET( wake_rd, &read_fds ) ) {
+      char drain[64];
+      recv( wake_rd, drain, sizeof drain, 0 );
+      FD_CLR( wake_rd, &read_fds );
+      ret--;
+      take_pending_signals();
+    }
+#elif defined( HAVE_PSELECT )
     struct timespec ts;
     struct timespec* tsp = NULL;
 
@@ -167,7 +216,7 @@ public:
 
     if ( ret == 0 || ( ret == -1 && errno == EINTR ) ) {
       /* Look for and report Cygwin select() bug. */
-      if ( ret == 0 ) {
+      if ( ret == 0 && max_fd < FD_SETSIZE ) {
         for ( int fd = 0; fd <= max_fd; fd++ ) {
           if ( FD_ISSET( fd, &read_fds ) ) {
             fprintf( stderr, "select(): nfds = 0 but read fd %d is set\n", fd );
@@ -227,6 +276,20 @@ private:
 
   static void handle_signal( int signum );
 
+#ifdef _WIN32
+  void take_pending_signals( void )
+  {
+    for ( int i = 0; i <= MAX_SIGNAL_NUMBER; i++ ) {
+      if ( InterlockedExchange( &pending_signal[i], 0 ) ) {
+        got_signal[i] = 1;
+      }
+    }
+  }
+
+  SOCKET wake_rd, wake_wr;
+  volatile LONG pending_signal[MAX_SIGNAL_NUMBER + 1] = {};
+#endif
+
   int max_fd;
 
   /* We assume writes to got_signal are atomic, though we also try to mask out
@@ -235,10 +298,14 @@ private:
 
   fd_set all_fds, read_fds;
 
+#ifndef _WIN32
   sigset_t empty_sigset;
+#endif
 
   static fd_set dummy_fd_set;
+#ifndef _WIN32
   static sigset_t dummy_sigset;
+#endif
   int consecutive_polls;
   static unsigned int verbose;
 };
