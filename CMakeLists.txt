@@ -1,7 +1,7 @@
 # Native Windows build of mosh (MSYS2 UCRT64 / MinGW-w64).
 # Other platforms keep using autotools: ./autogen.sh && ./configure && make
 cmake_minimum_required(VERSION 3.20)
-project(mosh VERSION 1.4.0 LANGUAGES CXX)
+project(mosh VERSION 1.4.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
   message(FATAL_ERROR "CMakeLists.txt is the Windows build only; use autotools elsewhere.")
@@ -50,7 +50,7 @@ foreach(p ${PROTOS})
 endforeach()
 
 add_compile_definitions(_WIN32_WINNT=0x0A00 __USE_MINGW_ANSI_STDIO=1)
-add_compile_options(-include ${CMAKE_SOURCE_DIR}/src/win32/compat.h)
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/src/win32/compat.h>")
 include_directories(${CMAKE_SOURCE_DIR} ${GEN} ${GEN}/src/include ${CMAKE_SOURCE_DIR}/src/win32/include ${PROTOBUF_INCLUDE_DIRS})
 # Self-contained .exe files: no MinGW, protobuf or OpenSSL DLLs to ship.
 add_link_options(-static -static-libgcc -static-libstdc++)
@@ -84,7 +84,7 @@ add_executable(mosh-client
   src/frontend/mosh-client.cc src/frontend/stmclient.cc src/frontend/terminaloverlay.cc)
 target_link_libraries(mosh-client moshstatesync moshnetwork)
 
-add_executable(mosh-server src/frontend/mosh-server.cc)
+add_executable(mosh-server src/frontend/mosh-server.cc src/win32/utf8.rc)
 target_link_libraries(mosh-server moshstatesync moshnetwork)
 
 add_executable(mosh src/frontend/mosh-launcher.cc)
@@ -113,6 +113,9 @@ endforeach()
 add_executable(test-win32 src/win32/selftest.cc)
 target_link_libraries(test-win32 moshterminal)
 add_test(NAME win32 COMMAND test-win32)
-add_executable(test-e2e src/win32/e2e.cc)
+add_executable(test-e2e src/win32/e2e.cc src/win32/utf8.rc)
 target_link_libraries(test-e2e moshutil)
 add_test(NAME e2e-local COMMAND test-e2e $<SHELL_PATH:$<TARGET_FILE_DIR:mosh-server>>)
+add_executable(test-launcher src/win32/launchertest.cc)
+target_link_libraries(test-launcher moshutil)
+add_test(NAME launcher COMMAND test-launcher $<SHELL_PATH:$<TARGET_FILE_DIR:mosh>>)

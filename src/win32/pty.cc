@@ -130,6 +130,9 @@ extern "C" int win32_pty_spawn( const char* cmdline, int cols, int rows )
     return -1;
   }
 
+  /* The shell inherits our "ignore Ctrl-C" flag, which whoever started us may have set. */
+  SetConsoleCtrlHandler( NULL, FALSE );
+
   std::wstring wcmd = widen( cmdline );
   PROCESS_INFORMATION pi;
   if ( !CreateProcessW(
@@ -257,7 +260,7 @@ extern "C" void win32_daemonize( void )
   _putenv_s( DETACHED_ENV, "1" );
   std::wstring cmd = GetCommandLineW();
   PROCESS_INFORMATION pi;
-  DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT;
+  DWORD flags = DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT;
   /* Leave the ssh session's job object, so closing the session does not kill us. */
   BOOL ok = CreateProcessW(
     NULL, &cmd[0], NULL, NULL, TRUE, flags | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si.StartupInfo, &pi );

@@ -47,6 +47,12 @@ int main()
   check( wcwidth( U'中' ) == 2, "wcwidth(CJK) == 2" );
   check( wcwidth( U'\U0001F600' ) == 2, "wcwidth(emoji) == 2" );
   check( wcwidth( U'\x07' ) == -1, "wcwidth(BEL) == -1" );
+  /* Same widths as glibc, or the screen drifts from a Linux server's. */
+  check( wcwidth( U'\u200C' ) == 0, "wcwidth(zero width non-joiner) == 0" );
+  check( wcwidth( U'\u200D' ) == 0, "wcwidth(zero width joiner) == 0" );
+  check( wcwidth( U'\u093E' ) == 1, "wcwidth(Devanagari vowel sign AA) == 1" );
+  check( wcwidth( U'\u0941' ) == 0, "wcwidth(Devanagari vowel sign U) == 0" );
+  check( wcwidth( U'\u302E' ) == 2, "wcwidth(Hangul tone mark) == 2" );
 
   if ( failures == 0 ) {
     puts( "win32 selftest: all passed" );

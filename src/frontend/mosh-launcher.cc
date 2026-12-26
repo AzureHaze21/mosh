@@ -303,11 +303,16 @@ static std::string remote_ip, remote_port, remote_key;
 
 static void on_mosh_line( const std::string& line )
 {
-  /* The message may sit between terminal escape codes: find it, and take only
-     the characters an address, port or key can contain. */
+  /* MOSH CONNECT may sit between terminal escape codes: find it, and take only
+     the characters a port or key can contain.  MOSH IP comes from our own proxy,
+     at the start of a line and before any remote output; as in mosh.pl, a second
+     one is the remote side trying to send us elsewhere. */
   char a[NI_MAXHOST], b[64];
-  size_t ip = line.find( "MOSH IP " ), connect = line.find( "MOSH CONNECT " );
-  if ( ip != std::string::npos && sscanf( line.c_str() + ip, "MOSH IP %1024[0-9A-Fa-f:.%]", a ) == 1 ) {
+  size_t connect = line.find( "MOSH CONNECT " );
+  if ( sscanf( line.c_str(), "MOSH IP %1024[0-9A-Fa-f:.%]", a ) == 1 ) {
+    if ( !remote_ip.empty() ) {
+      die( "error: detected attempt to redefine MOSH IP." );
+    }
     remote_ip = a;
   } else if ( connect != std::string::npos
               && sscanf( line.c_str() + connect, "MOSH CONNECT %15[0-9] %22[A-Za-z0-9+/]", a, b ) == 2 ) {
@@ -427,11 +432,12 @@ int main( int, char** )
     }
   }
   std::vector<std::string> s = ssh;
-  /* Our own proxy tells us the address ssh really connects to (see fake_proxy). */
+  /* Our own proxy tells us the address ssh really connects to (see fake_proxy).
+     Always quoted: Git's ssh runs it through a POSIX shell, which eats bare backslashes. */
   s.push_back( "-S" );
   s.push_back( "none" );
   s.push_back( "-o" );
-  s.push_back( "ProxyCommand=" + win_quote( self ) + " --fake-proxy " + ( family.empty() ? "any" : family ) + " %h %p" );
+  s.push_back( "ProxyCommand=\"" + self + "\" --fake-proxy " + ( family.empty() ? "any" : family ) + " %h %p" );
   s.push_back( "-n" );
   if ( ssh_pty ) {
     s.push_back( "-tt" );
@@ -445,6 +451,8 @@ int main( int, char** )
   s.push_back( "--" );
   s.push_back( remote );
 
+  /* CreateProcess must not pick up an ssh.exe lying in the current directory. */
+  SetEnvironmentVariableW( L"NoDefaultCurrentDirectoryInExePath", L"1" );
   if ( run( s, on_mosh_line ) < 0 ) {
     die( "could not run ssh: ", ssh[0] );
   }

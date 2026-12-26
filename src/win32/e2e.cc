@@ -69,7 +69,13 @@ int main( int argc, char** argv )
   }
   std::string dir = argv[1];
 
-  std::string server = "\"" + dir + "\\mosh-server.exe\" new -i 127.0.0.1 -- cmd.exe /q";
+  /* Characters outside the ANSI code page, in the profile path and in the command. */
+  std::string home = dir + "\\Zo\xC3\xA9\xE4\xB8\xAD";
+  CreateDirectoryA( home.c_str(), NULL );
+  setenv( "USERPROFILE", home.c_str(), 1 );
+
+  std::string server
+    = "\"" + dir + "\\mosh-server.exe\" new -i 127.0.0.1 -- cmd.exe /q /k echo [\xC3\xA9\xE4\xB8\xAD]";
   FILE* p = _popen( server.c_str(), "r" );
   if ( !p ) {
     return fail( "start mosh-server" );
@@ -93,7 +99,15 @@ int main( int argc, char** argv )
   if ( !wait_for( ">", 0, 15000 ) ) {
     return fail( "no cmd.exe prompt through mosh" );
   }
+  if ( !wait_for( "[\xC3\xA9\xE4\xB8\xAD]", 0, 5000 ) ) {
+    return fail( "non-ASCII command argument was garbled" );
+  }
   size_t mark = screen.size();
+  type( "for %I in (.) do @echo [%~nxI]\r" );
+  if ( !wait_for( "[Zo\xC3\xA9\xE4\xB8\xAD]", mark, 10000 ) ) {
+    return fail( "shell did not start in a non-ASCII profile folder" );
+  }
+  mark = screen.size();
   type( "set /a 6*7+1000\r" );
   if ( !wait_for( "1042", mark, 10000 ) ) {
     return fail( "typed command did not run" );
@@ -103,10 +117,20 @@ int main( int argc, char** argv )
   if ( !wait_for( "caf\xC3\xA9 \xE2\x82\xAC", mark, 10000 ) ) {
     return fail( "UTF-8 text did not round-trip" );
   }
+  mark = screen.size();
+  type( "ping -n 30 127.0.0.1\r" );
+  if ( !wait_for( "TTL=", mark, 10000 ) ) {
+    return fail( "ping did not start" );
+  }
+  mark = screen.size();
+  type( "\x03" );
+  if ( !wait_for( ">", mark, 10000 ) ) {
+    return fail( "Ctrl-C did not stop the running program" );
+  }
   type( "exit\r" );
   if ( !wait_eof( 15000 ) ) {
     return fail( "client did not exit after the remote shell exited" );
   }
-  puts( "e2e: prompt, command, UTF-8 and clean exit all passed" );
+  puts( "e2e: prompt, command, UTF-8, Ctrl-C and clean exit all passed" );
   return 0;
 }
