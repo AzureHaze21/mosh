@@ -18,7 +18,16 @@ static int fake_ssh( int argc, char** argv )
   if ( getenv( "FAKE_SSH_REDIRECT" ) ) {
     puts( "MOSH IP 10.9.8.7" );
   }
-  puts( "\033[2J\033[HMOSH CONNECT 60001 AAAAAAAAAAAAAAAAAAAAAA" ); /* as a Windows sshd sends it */
+  /* As a Windows sshd sends it: after escape codes, and sometimes with one in the middle. */
+  std::string line = "\033[2J\033[HMOSH CONNECT 60001 ABCDEFGHIJKLMNOPQRSTUV\n";
+  if ( const char* at = getenv( "FAKE_SSH_SPLIT" ) ) {
+    size_t cut = line.find( "MOSH" ) + atoi( at );
+    fputs( ( line.substr( 0, cut ) + "\033[?2" ).c_str(), stdout );
+    fflush( stdout );
+    Sleep( 200 ); /* so that mosh reads the line in two pieces */
+    line = "5h" + line.substr( cut );
+  }
+  fputs( line.c_str(), stdout );
   return 0;
 }
 
@@ -60,7 +69,8 @@ int main( int argc, char** argv )
     return fake_ssh( argc, argv );
   }
   if ( argc == 3 ) { /* mosh-client IP PORT */
-    printf( "CLIENT %s %s\n", argv[1], argv[2] );
+    const char* key = getenv( "MOSH_KEY" );
+    printf( "CLIENT %s %s %s\n", argv[1], argv[2], key ? key : "no key" );
     return 0;
   }
   if ( argc != 2 ) {
@@ -74,10 +84,18 @@ int main( int argc, char** argv )
   self = path;
   mosh = std::string( argv[1] ) + "\\mosh.exe";
   const std::string ssh = "\"--ssh='" + self + "'\"";
+  const char* const connected = "CLIENT 127.0.0.1 60001 ABCDEFGHIJKLMNOPQRSTUV";
 
   std::string out = run_mosh( ssh );
-  check( has( out, "CLIENT 127.0.0.1 60001" ), "client gets the address from our proxy, and the port", out );
+  check( has( out, connected ), "client gets the address from our proxy, the port and the key", out );
   check( !has( out, "UNQUOTED PROXY" ), "path in ProxyCommand is quoted", out );
+
+  for ( const char* at : { "2", "8", "14", "25" } ) { /* inside MOSH, CONNECT, the port, the key */
+    setenv( "FAKE_SSH_SPLIT", at, 1 );
+    out = run_mosh( ssh );
+    check( has( out, connected ), "an escape code in the middle of MOSH CONNECT is ignored", out );
+  }
+  unsetenv( "FAKE_SSH_SPLIT" );
 
   setenv( "FAKE_SSH_REDIRECT", "1", 1 );
   out = run_mosh( ssh );

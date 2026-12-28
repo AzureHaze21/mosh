@@ -142,6 +142,25 @@ static std::string join_win( const std::vector<std::string>& argv )
   return line;
 }
 
+/* The text without its terminal escape codes (CSI and OSC), even one that is still incomplete.
+   A Windows sshd can put one anywhere, also in the middle of a word. */
+static std::string strip_escapes( const std::string& s )
+{
+  std::string out;
+  for ( size_t i = 0; i < s.size(); i++ ) {
+    if ( s[i] != '\033' ) {
+      out += s[i];
+    } else if ( ++i < s.size() && s[i] == '[' ) { /* CSI: ends with a character from @ to ~ */
+      while ( ++i < s.size() && ( s[i] < '@' || s[i] > '~' ) ) {
+      }
+    } else if ( i < s.size() && s[i] == ']' ) { /* OSC: ends with BEL or ESC \ */
+      while ( ++i < s.size() && s[i] != '\007' && s[i - 1] != '\033' ) {
+      }
+    }
+  }
+  return out;
+}
+
 /* True if a partial line could still turn out to hold a "MOSH ..." message. */
 static bool may_hold_mosh_line( const std::string& partial )
 {
@@ -200,14 +219,14 @@ static int run( const std::vector<std::string>& argv, void ( *on_line )( const s
       while ( ( nl = pending.find( '\n' ) ) != std::string::npos ) {
         std::string line = pending.substr( 0, nl + 1 );
         pending.erase( 0, nl + 1 );
-        if ( line.find( "MOSH " ) != std::string::npos ) {
+        if ( strip_escapes( line ).find( "MOSH " ) != std::string::npos ) {
           on_line( line );
         } else {
           fwrite( line.data(), 1, line.size(), stdout );
         }
       }
       /* A partial line that can no longer be a MOSH line is shown at once. */
-      if ( !pending.empty() && !may_hold_mosh_line( pending ) ) {
+      if ( !pending.empty() && !may_hold_mosh_line( strip_escapes( pending ) ) ) {
         fwrite( pending.data(), 1, pending.size(), stdout );
         pending.clear();
       }
@@ -303,19 +322,20 @@ static std::string remote_ip, remote_port, remote_key;
 
 static void on_mosh_line( const std::string& line )
 {
-  /* MOSH CONNECT may sit between terminal escape codes: find it, and take only
-     the characters a port or key can contain.  MOSH IP comes from our own proxy,
-     at the start of a line and before any remote output; as in mosh.pl, a second
-     one is the remote side trying to send us elsewhere. */
+  /* MOSH CONNECT may be mixed with terminal escape codes: find it without them, and
+     take only the characters a port or key can contain.  MOSH IP comes from our own
+     proxy, at the start of a line and before any remote output; as in mosh.pl, a
+     second one is the remote side trying to send us elsewhere. */
   char a[NI_MAXHOST], b[64];
-  size_t connect = line.find( "MOSH CONNECT " );
+  const std::string text = strip_escapes( line );
+  size_t connect = text.find( "MOSH CONNECT " );
   if ( sscanf( line.c_str(), "MOSH IP %1024[0-9A-Fa-f:.%]", a ) == 1 ) {
     if ( !remote_ip.empty() ) {
       die( "error: detected attempt to redefine MOSH IP." );
     }
     remote_ip = a;
   } else if ( connect != std::string::npos
-              && sscanf( line.c_str() + connect, "MOSH CONNECT %15[0-9] %22[A-Za-z0-9+/]", a, b ) == 2 ) {
+              && sscanf( text.c_str() + connect, "MOSH CONNECT %15[0-9] %22[A-Za-z0-9+/]", a, b ) == 2 ) {
     remote_port = a;
     remote_key = b;
   } else {
